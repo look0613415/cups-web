@@ -1,0 +1,42 @@
+cups-web
+Copyright (c) 2025 涵曦 (hanxi) and contributors
+Modifications Copyright (c) 2026 look0613415
+
+This product includes software developed by third parties. The following
+notice is provided for attribution and license-compliance purposes.
+
+--------------------------------------------------------------------------------
+1. cups-web source code (everything except drivers/)
+--------------------------------------------------------------------------------
+License: MIT
+Full text: LICENSE
+
+--------------------------------------------------------------------------------
+2. drivers/  —  Epson ESC/P-R CUPS driver bundle
+--------------------------------------------------------------------------------
+File:    drivers/escpr-merged-multiarch-1.4.5.tar.gz
+License: GPL-2.0 (the bundle as a whole; see LICENSE inside the archive)
+Upstream: https://github.com/look0613415/Epson-ESC-P-R-amd64-arm64-armhf
+Corresponding source: included inside the archive under sources/
+   (epson-inkjet-printer-escpr_1.7.8.orig.tar.gz / _1.8.10.orig.tar.gz)
+GPLv2 §3(a) is satisfied by shipping the source together with the binaries,
+so redistribution of this bundle requires no further written offer.
+
+This bundle is an aggregation with the MIT-licensed code above. Each part
+keeps its own license; the MIT terms do not extend to drivers/, and the
+GPL-2.0 terms do not extend to the rest of the repository.
+
+No Epson ESC/P-R 2 (escpr2) binary or PPD is included: that driver ships
+under the Epson EULA, which forbids redistribution. install.sh only keeps
+the loading logic (--v2-deb / --v2-src), fed by the user's own copy.
+
+EPSON and ESC/P-R are trademarks of Seiko Epson Corporation. This project is
+an unofficial, third-party packaging and is not affiliated with, endorsed or
+sponsored by Seiko Epson Corporation.
+
+--------------------------------------------------------------------------------
+3. Go / frontend dependencies, bundled fonts, runtime components
+--------------------------------------------------------------------------------
+See THIRD-PARTY-NOTICES.md for the component list and licenses, including
+the MPL-2.0 dependency (github.com/hashicorp/golang-lru/v2) and the
+SIL Open Font License 1.1 font (Noto Sans SC).

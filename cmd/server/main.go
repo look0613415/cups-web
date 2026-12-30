@@ -104,6 +104,9 @@ func main() {
 	admin.HandleFunc("/settings", adminGetSettingsHandler).Methods("GET")
 	admin.HandleFunc("/settings", adminUpdateSettingsHandler).Methods("PUT")
 
+	// 许可证文本（嵌入）：随附字体的 OFL 要求随字体分发
+	r.HandleFunc("/licenses/NotoSansSC-OFL.txt", fontLicenseHandler).Methods("GET")
+
 	// Static files (embedded) - register after API routes so /api/* is matched first
 	serverFS := server.NewEmbeddedServer(frontend.FS)
 	r.PathPrefix("/").Handler(serverFS)

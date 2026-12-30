@@ -383,6 +383,12 @@ tar -czf cups-config-backup.tar.gz ./.etc/
 - CUPS 容器中可能没有预装所有打印机驱动
 - 建议根据打印机型号手动安装对应驱动
 - 可以通过 `docker exec` 进入 CUPS 容器安装驱动
+- 仓库自带爱普生 **ESC/P-R** 整合包（`drivers/`，GPL-2.0，含三架构与源码），用法见
+  [`drivers/README.md`](drivers/README.md)
+- 爱普生 **ESC/P-R 2（escpr2）** 受 EULA 限制不可再分发，需自行从爱普生官方下载后
+  用 `install.sh --v2-deb` 装入
+- `cups/Dockerfile` 默认**不再**自动下载爱普生专有驱动；确有需要可用
+  `--build-arg INSTALL_EPSON_PROPRIETARY_DRIVER=1` 显式开启，并自行确认符合爱普生 EULA
 
 ### LibreOffice 转换
 
@@ -460,4 +466,14 @@ docker-compose logs -f cups
 
 ## 📄 许可证
 
-本项目采用 MIT 许可证。详见 [LICENSE](LICENSE) 文件。
+本仓库是**混合许可**（分层授权）：
+
+- **仓库自有代码**（除 `drivers/` 外的全部内容）：**MIT**，版权归原作者「© 2025 涵曦」，
+  fork 与后续修改保留原版权声明。详见 [LICENSE](LICENSE)。
+- **`drivers/` 目录**（爱普生 ESC/P-R 驱动整合包）：**GPL-2.0**。包内随附一代 1.7.8 / 1.8.10
+  的完整对应源代码（`sources/`），满足 GPLv2 §3(a)；**不含**二代 escpr2 二进制或 PPD。
+- 两部分属**聚合**关系：各自许可互不延伸，同一仓库内并存不改变任何一方的授权。
+- 第三方依赖、随附字体（Noto Sans SC，OFL-1.1）与运行时组件（LibreOffice、OpenJDK 等）
+  的清单与许可见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)，总体归属声明见 [NOTICE](NOTICE)。
+
+再分发时请同时保留 `LICENSE`、`NOTICE`、`THIRD-PARTY-NOTICES.md` 以及 `drivers/` 内的许可证与源码。

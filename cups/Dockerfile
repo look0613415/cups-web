@@ -42,8 +42,13 @@ RUN apt-get update && \
       avahi-daemon && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
-# Only install Epson proprietary driver on amd64; other architectures will use the Debian drivers
-RUN if [ "${TARGETARCH}" = "amd64" ]; then \
+# Optional: Epson proprietary driver (epson-inkjet-printer-201601w / epson-printer-utility).
+# These packages are governed by the Epson EULA, which does not permit redistribution, so this
+# step is DISABLED by default. Enabling it makes the built image (and anything you push to a
+# registry) a redistribution of Epson proprietary binaries — that is your responsibility.
+# For the permissively licensed ESC/P-R driver use ../drivers/ instead.
+ARG INSTALL_EPSON_PROPRIETARY_DRIVER=0
+RUN if [ "${INSTALL_EPSON_PROPRIETARY_DRIVER}" = "1" ]; then \
     mkdir -p /tmp/epson_driver && \
     wget -q -O /tmp/epson_driver/epson-inkjet-printer-201601w_1.0.1-1_amd64.deb \
     https://download-center.epson.com.cn/f/module/81976474-cb4d-4b75-a0d8-ebc9ebde70d0/epson-inkjet-printer-201601w_1.0.1-1_amd64.deb && \

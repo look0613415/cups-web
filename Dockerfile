@@ -44,6 +44,11 @@ ENV HOME=/home/nonroot
 ENV XDG_CACHE_HOME=/home/nonroot/.cache
 
 COPY --from=builder /out/cups-web /cups-web
+
+# 许可与归属声明随镜像分发（MIT LICENSE、混合授权 NOTICE、第三方组件清单、内嵌字体的 OFL）
+COPY LICENSE NOTICE THIRD-PARTY-NOTICES.md /licenses/
+COPY cmd/server/assets/fonts/NotoSansSC-OFL.txt /licenses/
+
 EXPOSE 8080
 USER nonroot
 ENTRYPOINT ["/cups-web"]
