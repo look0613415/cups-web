@@ -57,11 +57,15 @@ if [ -d /lib/x86_64-linux-gnu ] && ! [ /lib/x86_64-linux-gnu -ef /usr/lib/x86_64
     MULTIARCH_DIRS+=(/lib/x86_64-linux-gnu)
 fi
 
-PPD_INSTALL_DIR="/usr/share/cups/model/Kyocera"
-PPD_NAME="Kyocera_FS-1025MFPGDI.ppd"
+PPD_INSTALL_DIR="/usr/share/cups/model/kyocera"
+# 旧版（v1.x）把 PPD 放在大写 Kyocera 目录、只放一份；一并兜底清掉。
+LEGACY_PPD_DIR="/usr/share/cups/model/Kyocera"
+LEGACY_PPD_NAME="Kyocera_FS-1025MFPGDI.ppd"
 FILTER_PATH="/usr/lib/cups/filter/rastertokpsl"
-# arm64 的 qemu + sysroot runtime（旧版没有这个目录）。
+# arm64 的 qemu + sysroot runtime；也用于存放 dll.conf 备份。
 RUNTIME_DIR="/usr/lib/cups/kyocera-m1025d"
+DLL_CONF="/etc/sane.d/dll.conf"
+DLL_CONF_BAK="${RUNTIME_DIR}/dll.conf.bak"
 
 removed=0
 skipped=0
@@ -98,14 +102,33 @@ for dir in "${MULTIARCH_DIRS[@]}"; do
 done
 
 # 打印侧产物（manifest 已删过，这里幂等兜底）。
-for path in "${FILTER_PATH}" "${PPD_INSTALL_DIR}/${PPD_NAME}"; do
-    if [ -e "${path}" ] || [ -L "${path}" ]; then
-        if rm -f "${path}"; then
-            removed=$((removed + 1))
-        fi
+if [ -e "${FILTER_PATH}" ] || [ -L "${FILTER_PATH}" ]; then
+    if rm -f "${FILTER_PATH}"; then
+        removed=$((removed + 1))
     fi
-done
-rmdir "${PPD_INSTALL_DIR}" 2>/dev/null || true
+fi
+# 新版装的是官方 deb 里的全部 11 份 PPD（目录 kyocera，小写）。
+if [ -d "${PPD_INSTALL_DIR}" ]; then
+    rm -f "${PPD_INSTALL_DIR}/"*.ppd 2>/dev/null || true
+    rmdir "${PPD_INSTALL_DIR}" 2>/dev/null || true
+    removed=$((removed + 1))
+fi
+# 旧版残留（大写 Kyocera + 单份 PPD）。
+if [ -e "${LEGACY_PPD_DIR}/${LEGACY_PPD_NAME}" ]; then
+    rm -f "${LEGACY_PPD_DIR}/${LEGACY_PPD_NAME}" 2>/dev/null || true
+    rmdir "${LEGACY_PPD_DIR}" 2>/dev/null || true
+    removed=$((removed + 1))
+fi
+
+# dll.conf：厂商 postinst 往里加过后端行，install 时留了底，这里还原。
+# 必须在删 runtime 目录之前做（备份就放在里面）。
+if [ -f "${DLL_CONF_BAK}" ]; then
+    if cp -a "${DLL_CONF_BAK}" "${DLL_CONF}" 2>/dev/null; then
+        removed=$((removed + 1))
+    else
+        skipped=$((skipped + 1))
+    fi
+fi
 
 # arm64 runtime：qemu + sysroot + 原始 filter，共 20MB 左右。
 if [ -d "${RUNTIME_DIR}" ]; then
