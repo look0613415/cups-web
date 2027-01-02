@@ -194,23 +194,24 @@ if command -v ipp-usb >/dev/null 2>&1; then
 fi
 
 # ══════════════════════════════════════════════════════════════
-# 6b. cups-autosetup（可选，默认不运行）
+# 6b. cups-autosetup (optional, off by default)
 # ══════════════════════════════════════════════════════════════
-# 打印机自动发现 + 驱动分级匹配（专用 PPD → 免驱 → 通用兜底），文件在
-# /opt/cups-autosetup（来自 integrations/cups-autosetup，v1.8）。默认什么都不做：
-# 不装成系统命令、不加自启、不碰任何队列。只有显式 CUPS_AUTOSETUP=1 时才拉起。
-# 它会**自动建队列**（只新建、不删不改），并会在 PPD 库出现新文件时把免驱队列
-# 换成专用 PPD（AUTO_UPGRADE_PPD）。日志：/var/log/cups-autosetup.log。
+# Printer auto-discovery + tiered driver matching (vendor PPD -> driverless ->
+# generic fallback). Files live in /opt/cups-autosetup and are NOT installed as
+# a system command, NOT registered as a service and do NOT touch any queue
+# unless CUPS_AUTOSETUP=1 is explicitly set. Only then it runs with --event
+# (USB topology trigger, 60s network sweep) and logs to /var/log/cups-autosetup.log.
+autosetup_enabled=0
 if [[ "${CUPS_AUTOSETUP:-0}" == "1" ]]; then
     if [ -f /opt/cups-autosetup/cups-autosetup.sh ]; then
         install -m 0755 /opt/cups-autosetup/cups-autosetup.sh /usr/local/sbin/cups-autosetup.sh
-        # 首次启用时放配置；已存在则保留用户改过的版本（重启不覆盖）
+        # put the config in place on first enable; keep user edits on restart
         [ -f /etc/cups-autosetup.conf ] ||
             install -m 0644 /opt/cups-autosetup/cups-autosetup.conf /etc/cups-autosetup.conf
         echo "[entrypoint] starting cups-autosetup --event (CUPS_AUTOSETUP=1); log: /var/log/cups-autosetup.log"
-        /usr/local/sbin/cups-autosetup.sh --event >> /var/log/cups-autosetup.log 2>&1 &
+        autosetup_enabled=1
     else
-        echo "[entrypoint] WARN: CUPS_AUTOSETUP=1 但 /opt/cups-autosetup/cups-autosetup.sh 不存在，跳过"
+        echo "[entrypoint] WARN: CUPS_AUTOSETUP=1 but /opt/cups-autosetup/cups-autosetup.sh is missing, skipped"
     fi
 fi
 
@@ -259,14 +260,18 @@ fi
     done
 ) &
 
-if [[ ! -x /cups-web && ${CUPS_AGENT:-0} != 1 ]]; then
+children=()
+if [[ $autosetup_enabled == 1 ]]; then
+    /usr/local/sbin/cups-autosetup.sh --event >/dev/null &
+    children+=("$!")
+fi
+if [[ -x /cups-web || ${CUPS_AGENT:-0} == 1 ]]; then
+    install -d -m 0700 /run/cups-agent
+    /usr/local/bin/cups-agent &
+    children+=("$!")
+elif (( ${#children[@]} == 0 )); then
     exec /usr/sbin/cupsd -f
 fi
-
-# Keep the private hardware RPC socket separate from the public IPP socket.
-install -d -m 0700 /run/cups-agent
-/usr/local/bin/cups-agent &
-children=("$!")
 /usr/sbin/cupsd -f &
 children+=("$!")
 

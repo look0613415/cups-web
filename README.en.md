@@ -43,7 +43,7 @@ docker compose up -d
 
 The default AIO container runs Web, CUPS and CUPS Agent with [driver management](docs/en/driver-management.md), scanning and [Windows shared printers](docs/en/windows-shared-printer.md). Stable tags `latest` and `latest-aio` refer to the same image. See [Quick Start](docs/en/quick-start.md) for split deployments and upgrades.
 
-For USB printers with identical models and serial numbers, [bind each queue to a USB port](docs/en/driver-management.md#usb-port-binding). After replacing a hub, use [Printer management](docs/en/driver-management.md#queue-management) to rebind queues, review jobs and resume printing. You can also export and restore queue settings.
+For USB printers with identical models and serial numbers, [bind each queue to a USB port](docs/en/driver-management.md#usb-port-binding). Use **Rebind port** to swap ports when both printers are online and bound. After replacing a hub, use [Printer management](docs/en/driver-management.md#queue-management) to rebind queues, review jobs and resume printing. You can also export and restore queue settings.
 
 On ARM64, use the built-in Epson ESC/P-R driver or install the [prebuilt ESC/P-R 2 package](docs/en/driver-management.md) for your model.
 
@@ -61,6 +61,7 @@ From another device, replace `localhost` with the server’s LAN address.
 ## Guides
 
 - [Installation and migration](docs/en/quick-start.md) · [fnOS](docs/en/fnos.md) · [Windows shared printers](docs/en/windows-shared-printer.md)
+- [Optional printer discovery](docs/en/configuration.md#printer-discovery)
 - [Printing and scanning](docs/en/usage.md) · [Drivers](docs/en/driver-management.md) · [Configuration](docs/en/configuration.md) · [FAQ](docs/en/faq.md)
 - [Print API](docs/en/print-preset-api.md) · [MIT license](LICENSE)
 

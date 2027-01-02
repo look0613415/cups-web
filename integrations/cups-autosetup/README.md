@@ -65,11 +65,11 @@ USB 有 `--event` 盯着，网络设备没有事件源，只能靠 `lpinfo -l -v
 
 低于 `MIN_SCORE`（默认 70）视为不匹配，继续下一级。
 
-## 后补驱动：老队列会自动升级到新装的 PPD
+## 后补驱动：可选升级脚本创建的队列
 
 场景：建队那一刻机器上还没有专用驱动，脚本只好用了免驱或通用兜底；过几天你把厂商 PPD 装上了——那条老队列会不会自动改用专用 PPD？
 
-**会。** `AUTO_UPGRADE_PPD=1`（默认）时，`ensure_index()` 一旦发现 PPD 库里有新文件（索引重建），立刻检查一遍已有队列：能匹配到得分 ≥ `MIN_SCORE` 的专用 PPD，就把队列的 PPD 换掉，**URI、队列名、共享开关都不动**，旧 PPD 先备份到 `STATE_DIR/ppd-backup/<队列>.ppd.<时间戳>`。整个过程写日志（`PPD 升级：…`）。
+仅适用于队列名和 URI 都匹配脚本创建记录的队列。 显式设置 `AUTO_UPGRADE_PPD=1`（默认关闭）时，`ensure_index()` 一旦发现 PPD 库里有新文件（索引重建），立刻检查一遍已有队列：能匹配到得分 ≥ `MIN_SCORE` 的专用 PPD，就把队列的 PPD 换掉，**URI、队列名、共享开关都不动**，旧 PPD 先备份到 `STATE_DIR/ppd-backup/<队列>.ppd.<时间戳>`。整个过程写日志（`PPD 升级：…`）。
 
 手动也能跑：
 
@@ -87,8 +87,8 @@ cups-autosetup.sh --upgrade-ppd --apply --force     # 连"已经在用专用 PPD
 | 原驱动属于 `UPGRADE_PPD_METHODS`（默认 `driverless fallback`） | 当初没专用驱动，现在有了——**换** |
 | 原驱动是 `specialist` / `vendor-ppd` / `rule` | 已经在用专用 PPD 了，默认**不动**（防止被低分 PPD 降级）；要重比加 `--force` |
 | 候选 PPD 与当前 PPD **内容完全相同**（md5 一致） | 已经是最优，跳过 |
-| 设备当前不在线（`lpinfo` 看不到，或只是 URI 写法差个端口） | 跳过，不做猜测式替换；会按主机名/IP 再找一次 |
-| 队列前缀不在 `UPGRADE_PPD_PREFIXES` | 跳过（默认 `*` = 所有队列） |
+| 设备当前不在线（`lpinfo` 看不到，或只是 URI 写法差个端口） | 跳过，不做猜测式替换；仅允许队列名与设备 URI 均匹配创建记录的队列 |
+| 队列前缀不在 `UPGRADE_PPD_PREFIXES` | 跳过（默认 `*` = 脚本创建的队列） |
 
 `--force` 的实际用途：厂商更新了同型号驱动（比如 Canon 6.10 → 6.90 的 PPD 换来换去），这时原驱动是 `specialist`，默认不动，加 `--force` 才会按最新 PPD 重比。
 
@@ -103,6 +103,32 @@ lpadmin -p <队列> -o InputSlot=Auto          # 交回驱动自己选
 （这台 L14150 的 PPD 选项名就叫 `RearPaperFeed`，UI 上显示的却是 "Paper Tray"，别被字面骗了。）
 
 实测（172.19.119.170）：一台 `ZZTEST-UPG` 临时队列原本是 `Printer - IPP Everywhere`（免驱），跑 `--upgrade-ppd --apply` 后变成 `EPSON L14150 Series`（`Epson-L14150_Series-epson-escpr2-en.ppd`，得分 100），md5 由 `3812a1482d…` 变为 `030d1763b5…`，队列仍 idle；10 条真队列队列一条没动。
+
+## 手动改过的驱动不会被覆盖（v1.9）
+
+上面那套自动换 PPD 有个真风险：万一脚本匹配出来的驱动是错的、你手工把队列换成对的 PPD，下次 PPD 库一变动，脚本按"这条队列当初是免驱建的"就又把它换回去了——白改。
+
+v1.9 起脚本会记住"**这份 PPD 是我写进去的**"：每次建队列 / 换 PPD 成功，把当时 `/etc/cups/ppd/<队列>.ppd` 的 md5 记进 `STATE_DIR/ppd.applied.tsv`。之后每次准备动某条队列前先比一次：
+
+| 情况 | 脚本行为 |
+|---|---|
+| 当前 PPD 的 md5 与基线一致 | 正常逻辑（该升就升，已最优就不动） |
+| md5 不一致（被人换过 PPD） | **当场冻结**该队列，写进 `STATE_DIR/pinned.tsv`，日志打 `冻结 <队列>：PPD 已被手动替换（现在是 xxxxxxxx，脚本写入的是 yyyyyyyy）`，此后永不再动，`--force` 也不行 |
+| 免驱队列的 PPD md5 变了，但仍是免驱 | 认为是 CUPS 自己重新生成（打印机换纸型/固件升级会重写 PPD），只更新基线，不冻结 |
+| 本脚本 1.9 之前的队列没有基线记录 | 首次"接管现状"：把当前 PPD 记为基线，**这一轮不动**，绝不拿旧行为去覆盖既有配置 |
+
+手工控制：
+
+```sh
+cups-autosetup.sh --pin Canon_G4010_KLLS00439      # 冻结：以后永远不自动换它的 PPD
+cups-autosetup.sh --pinned                          # 看冻结清单 + 每条队列当前认可的基线 md5
+cups-autosetup.sh --unpin Canon_G4010_KLLS00439    # 解冻：把当前 PPD 接纳为新基线，重新交给脚本管
+```
+
+`PINNED_QUEUES` 可以在配置里一次写一批（支持通配）：`PINNED_QUEUES="Canon_* EPSON_L805_*"`。
+`AUTO_FREEZE_MANUAL=0` 可关掉这套保护（退回旧行为，不建议）。
+
+典型用法：某台机器脚本给的驱动不对 → 手工 `lpadmin -p 队列 -P 正确的.ppd` → 脚本下一轮发现 md5 变了，自动冻结并留下日志 → 以后再也不会被覆盖。想改回来，`--unpin` 即可。
 
 ## 局域网里别人分享的队列不碰
 
@@ -218,7 +244,7 @@ USB 这条通道上 `lpinfo` 给的 `device-id` 经常是空的——空着就�
 - **只新建，不删不改**：不会动你已有的队列；某 URI 已被任意队列占用时记一条 `adopt` 就跳过。
 - **虚拟设备与二次转手的不碰**：`cups-pdf`/`cups-brf`/`hp` 等 backend 通道、以及局域网 CUPS 分享出来的队列，都只记一条 `skip-shared`/排除就跳过。厂商 backend（`cnijbe2`）不在此列——它枚举到的是真实物理打印机，脚本拿它当型号裁判，建不建队列仍由两道闸决定。
 - 建队失败会自动 `lpadmin -x` 回滚刚建的那条，不会留半成品。
-- 单实例锁（`$STATE_DIR/.lock.d`），托管方式（systemd/supervisor/cron）与手工执行不会打架。
+- 单实例锁（`$STATE_DIR/.lock`），托管方式（systemd/supervisor/cron）与手工执行不会打架。
 - `DRY_RUN=1` 或 `--dry-run` 时只打印决策。
 - 每处理一个 URI 立刻写状态文件，重启服务不会重复建。
 
@@ -264,6 +290,7 @@ cups-autosetup.sh --dry-run        # 看决策，不建队列
 cups-autosetup.sh --once           # 真跑一轮（设备都已处理时是静默的）
 cups-autosetup.sh --status         # 看记录
 cups-autosetup.sh --upgrade-ppd     # 看老队列能不能换新装的驱动
+cups-autosetup.sh --pinned          # 看哪些队列被冻结、每条队列当前的 PPD 基线
 tail -f /var/log/cups-autosetup.log
 ```
 
@@ -298,6 +325,9 @@ tail -f /var/log/cups-autosetup.log
 | 日志里"型号取自厂商 backend" | 正常：该设备 `device-id` 没给出有效型号，用厂商 backend 报的型号顶替 |
 | `--vendor-view` 什么都没输出 | 那台机器没装厂商 backend（`VENDOR_BACKENDS` 里的 `cnijbe2`/`cnusbufr2`），或 `VENDOR_VIEW=0` |
 | 厂商视图一直不更新 | 缓存 `VENDOR_TTL` 秒（默认 300）。要强制刷新，删 `$STATE_DIR/vendor.view` |
+| 我手工换的驱动又被换回去了 | v1.9 起不会了：md5 基线对不上会**冻结**该队列。查 `cups-autosetup.sh --pinned`；日志里有 `冻结 <队列>：PPD 已被手动替换`。想交回脚本管理：`--unpin <队列>` |
+| 想把某条队列彻底固定 | `cups-autosetup.sh --pin <队列>`，或配置里 `PINNED_QUEUES="AUTO-* "` |
+| 免驱队列 md5 老是变 | 正常：CUPS 会重写 IPP Everywhere 生成的 PPD，脚本只更新基线、不冻结 |
 
 ## 文件位置
 
@@ -316,6 +346,8 @@ tail -f /var/log/cups-autosetup.log
 | `/var/lib/cups-autosetup/queued.phys` | 现有队列占用的物理身份（`mac:`/`sn:`/`ip:`/`uuid:` → 队列名） |
 | `/var/lib/cups-autosetup/queued.qmodel` | 队列 → 机型归一（判断"同型号的那几条队列有没有可比 MAC/序列号"） |
 | `/var/lib/cups-autosetup/ppd-backup/` | `--upgrade-ppd` 换 PPD 前的旧 PPD 备份（`<队列>.ppd.<时间戳>`） |
+| `/var/lib/cups-autosetup/ppd.applied.tsv` | PPD 基线：每条队列"脚本写进去的 PPD"的 md5（判断是否被手动改过） |
+| `/var/lib/cups-autosetup/pinned.tsv` | 冻结清单：手动改过 / 手工 `--pin` 的队列，永不被自动换 PPD |
 | `/var/lib/cups-autosetup/vendor.view` | 厂商 backend 枚举出来的设备与型号（型号裁判，按 TTL 缓存） |
 | `/var/lib/cups-autosetup/vendor.models` | 厂商断言过的型号归一（去重后） |
 | `/var/log/cups-autosetup.log` | 日志（超过 5 MB 自截断） |

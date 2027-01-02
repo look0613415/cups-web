@@ -428,12 +428,10 @@ RUN chmod +x /usr/local/bin/driver-* /usr/local/bin/restore-drivers /usr/local/b
 
 RUN test -x /usr/lib/cups/backend/smb && command -v smbclient && command -v smbspool
 
-# ────────────────────────────────────────────────────────────────
-# cups-autosetup（可选，默认不运行）：打印机自动发现 + 驱动分级匹配
-# ────────────────────────────────────────────────────────────────
-# 只把文件放进镜像 /opt/cups-autosetup，**不**装进 /usr/local/sbin、**不**注册服务。
-# 容器启动时由 entrypoint.sh 在 CUPS_AUTOSETUP=1 的情况下才拉起（默认关闭）。
-# 真机/容器里想手工装，进 /opt/cups-autosetup 跑 sh install.sh。
+# cups-autosetup (optional, off by default): printer auto-discovery + tiered
+# driver matching. Files are only dropped into /opt/cups-autosetup: nothing is
+# installed into /usr/local/sbin and no service is registered. entrypoint.sh
+# starts it only when CUPS_AUTOSETUP=1 (see integrations/cups-autosetup).
 COPY integrations/cups-autosetup/ /opt/cups-autosetup/
 RUN chmod +x /opt/cups-autosetup/cups-autosetup.sh /opt/cups-autosetup/install.sh \
              /opt/cups-autosetup/usb-id-selftest.sh

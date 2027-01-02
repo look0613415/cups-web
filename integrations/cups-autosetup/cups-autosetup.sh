@@ -57,21 +57,31 @@ MODEL_GATE_IF_PHYS_UNKNOWN=${MODEL_GATE_IF_PHYS_UNKNOWN:-1}
 # 所以给得很小：USB 打印机插上去 2~3 秒内就会触发一轮，不用等 WATCH_INTERVAL。
 EVENT_INTERVAL=${EVENT_INTERVAL:-3}
 # ---- PPD 后补升级（已有队列改用后来才装上的驱动）----
-# 1 = PPD 索引发现新 PPD 时，自动检查已有队列能不能从免驱/通用兜底换成专用 PPD（默认开）
+# 1 = PPD 索引发现新 PPD 时，自动检查已有队列能不能从免驱/通用兜底换成专用 PPD（默认关闭）
 # 0 = 只在手工执行 --upgrade-ppd 时才检查
-AUTO_UPGRADE_PPD=${AUTO_UPGRADE_PPD:-1}
-# 只动这些前缀的队列；留空或 * = 所有队列（默认）。填 AUTO- 就只动自己建的那批
+AUTO_UPGRADE_PPD=${AUTO_UPGRADE_PPD:-0}
+# 只动这些前缀的队列；留空或 * = 脚本创建的队列（默认）。填 AUTO- 就只动自己建的那批
 UPGRADE_PPD_PREFIXES=${UPGRADE_PPD_PREFIXES:-*}
 # 哪些建队方式允许被自动换 PPD；specialist/vendor-ppd/rule 属于已经用了专用 PPD，
 # 默认只升不降（要连它们一起换得 --force）
 UPGRADE_PPD_METHODS=${UPGRADE_PPD_METHODS:-"driverless fallback"}
 # 队列 PPD 的落盘目录
 PPD_STATE_DIR=${PPD_STATE_DIR:-/etc/cups/ppd}
+# ---- 防覆盖：手动改过的队列不许再被自动换 PPD ----
+# 1 = 换 PPD 前先核对"当前 PPD 还是不是脚本当初写进去的那份"，
+#     不是就认定有人手动改过，当场冻结该队列并写进 pinned.tsv，以后再也不动（默认开）
+# 0 = 不核对（旧行为，手动改过的会被下次 PPD 库变动覆盖）
+AUTO_FREEZE_MANUAL=${AUTO_FREEZE_MANUAL:-1}
+# 显式冻结清单：空格分隔的队列名，支持通配（例如 "AUTO-* Canon_G4010_*"）。
+# 这里的队列永远不被自动换 PPD（--force 也不行），要解冻用 --unpin
+PINNED_QUEUES=${PINNED_QUEUES:-}
 DRY_RUN=${DRY_RUN:-0}
 
 INDEX="$STATE_DIR/ppd.index"
 STATE="$STATE_DIR/handled.tsv"
 VENDOR_VIEW_FILE="$STATE_DIR/vendor.view"
+APPLIED="$STATE_DIR/ppd.applied.tsv" # 队列<TAB>脚本写入时 PPD 的 md5<TAB>PPD 名
+PIN="$STATE_DIR/pinned.tsv"          # 队列<TAB>冻结时间<TAB>原因
 
 log() {
 	line="$(date '+%Y-%m-%d %H:%M:%S') [$$] $*"
@@ -728,7 +738,16 @@ uri_taken() {
 
 # 返回 0=已建 1=失败 4=仅 dry-run
 # model 为绝对路径（PPD 文件）时用 -P，为 model 名（everywhere / drv:///）时用 -m
-add_queue() { # name uri model
+# lpadmin -p 也能修改队列，无法确认名称空闲时禁止写入。
+name_available() {
+	listing=$(LC_ALL=C lpstat -v 2>&1) || [ "$listing" = "lpstat: No destinations added." ] || return 1
+	printf '%s\n' "$listing" | awk -v name="$1" '
+		/^device for / { sub(/^device for /,""); sub(/:.*/,"")
+			if (tolower($0) == tolower(name)) exit 1 }'
+}
+
+add_queue() {
+	name_available "$1" || return 1 # name uri model
 	case "$3" in
 	/*)
 		if [ "$DRY_RUN" = "1" ]; then
@@ -747,7 +766,6 @@ add_queue() { # name uri model
 	esac
 	if [ $? -ne 0 ]; then
 		log "建队列失败: $1 → $3（$err）"
-		lpadmin -x "$1" >/dev/null 2>&1
 		return 1
 	fi
 	return 0
@@ -840,6 +858,48 @@ md5_of() {
 	md5sum "$1" 2>/dev/null | cut -d' ' -f1
 }
 
+# ── 防覆盖：记住"脚本写进去的那份 PPD"是什么样，再比对现在还是不是 ──
+applied_md5() { # 队列名 -> 当时记录的 md5
+	[ -s "$APPLIED" ] || return 1
+	awk -F'\t' -v q="$1" '$1 == q { m = $2 } END { if (m == "") exit 1; print m }' "$APPLIED"
+}
+
+mark_applied() { # 队列名 [PPD 名]：把当前 PPD 记为"脚本认可的基线"
+	[ "$DRY_RUN" = "1" ] && return 0
+	_m=$(md5_of "$PPD_STATE_DIR/$1.ppd") || return 1
+	: >"$STATE_DIR/ppd.applied.tsv.tmp"
+	[ -s "$APPLIED" ] && awk -F'\t' -v q="$1" '$1 != q' "$APPLIED" >"$STATE_DIR/ppd.applied.tsv.tmp"
+	printf '%s\t%s\t%s\n' "$1" "$_m" "${2:--}" >>"$STATE_DIR/ppd.applied.tsv.tmp"
+	mv -f "$STATE_DIR/ppd.applied.tsv.tmp" "$APPLIED"
+}
+
+is_pinned() { # 队列名 -> 0 表示已冻结
+	for _p in ${PINNED_QUEUES:-}; do
+		case "$1" in
+		$_p) return 0 ;;
+		esac
+	done
+	[ -s "$PIN" ] || return 1
+	awk -F'\t' -v q="$1" '$1 == q { f = 1 } END { exit f ? 0 : 1 }' "$PIN"
+}
+
+pin_queue() { # 队列名 [原因]
+	[ "$DRY_RUN" = "1" ] && return 0
+	is_pinned "$1" && return 0
+	: >"$PIN.tmp"
+	[ -s "$PIN" ] && awk -F'\t' -v q="$1" '$1 != q' "$PIN" >"$PIN.tmp"
+	printf '%s\t%s\t%s\n' "$1" "$(date '+%Y-%m-%d %H:%M:%S')" "${2:-手动}" >>"$PIN.tmp"
+	mv -f "$PIN.tmp" "$PIN"
+}
+
+unpin_queue() { # 队列名：解冻，并把当前 PPD 接纳为新基线（这样以后还能被升级）
+	[ "$DRY_RUN" = "1" ] && return 0
+	: >"$PIN.tmp"
+	[ -s "$PIN" ] && awk -F'\t' -v q="$1" '$1 != q' "$PIN" >"$PIN.tmp"
+	mv -f "$PIN.tmp" "$PIN"
+	mark_applied "$1" "-"
+}
+
 # 队列 -> URI 列表（队列名里可能带空格，按 ": " 之后整段当 URI）
 queue_uris() {
 	LANG=C lpstat -v 2>/dev/null | sed 's/^device for //' |
@@ -851,9 +911,9 @@ queue_uris() {
 # 所以只认"建队方式"那几种，取最后一条。
 method_of_uri() {
 	[ -s "$STATE" ] || return 1
-	awk -F'\t' -v u="$1" '
-		$1 == u && ($2 == "specialist" || $2 == "vendor-ppd" || $2 == "driverless" ||
-			$2 == "fallback" || $2 == "rule") { m = $2 }
+	awk -F'\t' -v u="$1" -v q="$2" '
+		$3 == q && ($2 == "specialist" || $2 == "vendor-ppd" || $2 == "driverless" ||
+			$2 == "fallback" || $2 == "rule") { m = ($1 == u ? $2 : "") }
 		END { if (m == "") exit 1; print m }' "$STATE"
 }
 
@@ -897,6 +957,7 @@ upgrade_scan() { # apply(0/1)
 	queue_uris | while IFS='	' read -r q uri; do
 		[ -n "${q:-}" ] && [ -n "${uri:-}" ] || continue
 		# 只看指定前缀的队列（留空或 * = 所有队列）
+		kind=$(method_of_uri "$uri" "$q") || continue
 		_matched=0
 		case "${UPGRADE_PPD_PREFIXES:-*}" in '' | '*') _matched=1 ;; esac
 		if [ "$_matched" = "0" ]; then
@@ -906,15 +967,14 @@ upgrade_scan() { # apply(0/1)
 		fi
 		[ "$_matched" = "1" ] || continue
 
-		rec=$(printf '%s\n' "$list" | awk -F'\t' -v u="$uri" '$2 == u { print; exit }')
-		if [ -z "$rec" ]; then
-			# 队列里的 URI 与 backend 报的写法常差一点（端口、尾斜杠、socket vs lpd），
-			# 退一步按主机名/IP 找同一台设备，别因为字符串不等就说"不在线"
-			_host=$(printf '%s' "$uri" | sed 's#^[a-z]*://##; s#/.*$##; s#:[0-9]*$##')
-			[ -n "$_host" ] && rec=$(printf '%s\n' "$list" | awk -F'\t' -v h="$_host" '{
-				u = $2; sub(/^[a-z]*:\/\//, "", u); sub(/\/.*/, "", u); sub(/:[0-9]+$/, "", u);
-				if (u == h) { print; exit } }')
+		# 已冻结的队列一律不动（--force 也不动：冻结的语义就是"绝对优先"）
+		if is_pinned "$q"; then
+			[ "$vv" = "1" ] &&
+				printf '%-30s %-11s %-46s %s\n' "$q" "-" "-" "已冻结，不动（要接管执行 --unpin $q）"
+			continue
 		fi
+
+		rec=$(printf '%s\n' "$list" | awk -F'\t' -v u="$uri" '$2 == u { print; exit }')
 		if [ -z "$rec" ]; then
 			[ "$vv" = "1" ] &&
 				printf '%-30s %-11s %-46s %s\n' "$q" "-" "-" "设备当前不在线，跳过"
@@ -961,8 +1021,36 @@ upgrade_scan() { # apply(0/1)
 		fi
 
 		cur_ppd="$PPD_STATE_DIR/$q.ppd"
-		kind=$(method_of_uri "$uri" 2>/dev/null) || kind=""
-		[ -z "$kind" ] && kind=$(ppd_kind_of "$q")
+		if [ "$AUTO_FREEZE_MANUAL" = "1" ]; then
+			_am=$(applied_md5 "$q") || _am=""
+			_cm=$(md5_of "$cur_ppd") || _cm=""
+			if [ -z "$_am" ] && [ -n "$_cm" ]; then
+				# 本脚本 1.9 以前的队列没有基线记录，无从判断"当初写的"是什么，
+				# 就先接管现状：把当前 PPD 记为基线，这一轮不动，绝不拿旧行为去覆盖。
+				mark_applied "$q" "$(basename "$cur_ppd")"
+				log "接管 $q：把当前 PPD（$(basename "$cur_ppd")）记为基线，本轮不动；若这条是你手动配的、希望以后永远不变，执行 --pin $q"
+				[ "$vv" = "1" ] &&
+					printf '%-30s %-11s %-46s %s\n' "$q" "$kind" "-" "首次接管，记为基线"
+				continue
+			fi
+			if [ -n "$_am" ] && [ -n "$_cm" ] && [ "$_am" != "$_cm" ]; then
+				_nk=$(ppd_kind_of "$q")
+				if [ "$_nk" = "driverless" ] && [ "$kind" = "driverless" ]; then
+					# 免驱队列的 PPD 是 CUPS 现场生成的，打印机换纸型/固件升级后
+					# CUPS 会自己重写它——md5 变了不代表有人手动改，更新基线即可。
+					mark_applied "$q" "$(basename "$cur_ppd")"
+					log "更新基线 $q：免驱 PPD 被 CUPS 重新生成（md5 变化），按当前内容记为基线"
+					continue
+				fi
+				_why="PPD 已被手动替换（现在是 $(printf '%s' "$_cm" | cut -c1-8)，脚本写入的是 $(printf '%s' "$_am" | cut -c1-8)）"
+				pin_queue "$q" "$_why"
+				log "冻结 $q：$_why → 以后不再自动换 PPD（要交回脚本管理：--unpin $q 后再 --upgrade-ppd --apply）"
+				[ "$vv" = "1" ] &&
+					printf '%-30s %-11s %-46s %s\n' "$q" "$kind" "-" "已冻结（手动改过），不动"
+				continue
+			fi
+		fi
+
 
 		if [ -z "$cand" ]; then
 			[ "$vv" = "1" ] &&
@@ -1011,6 +1099,8 @@ upgrade_scan() { # apply(0/1)
 					kept="，保留原进纸默认 $pre_slot"
 			fi
 			log "PPD 升级：$q  $kind → $cand（得分 $score，旧 PPD 备份 $bak/$q.ppd.$stamp$kept）"
+			# 换完立刻记下"这份是脚本写的"，以后谁手动改了都能立刻发现并冻结
+			mark_applied "$q" "$(basename "$cand")"
 			[ "$vv" = "1" ] && printf '%-30s %-11s %-46s %s\n' "$q" "$kind" "$(basename "$cand")($score)" "已更换"
 		else
 			log "PPD 升级失败：$q ← $cand（$err），旧 PPD 保持不动"
@@ -1020,6 +1110,7 @@ upgrade_scan() { # apply(0/1)
 }
 
 run_once() {
+	INDEX_REBUILT=0
 	ensure_index
 	rotate_log
 	vendor_scan
@@ -1255,13 +1346,11 @@ run_once() {
 					method="driverless"
 					model="everywhere"
 					why="[dry-run] 将尝试 -m everywhere"
-				elif lpadmin -p "$qname" -v "$uri" -m everywhere -E \
+				elif name_available "$qname" && lpadmin -p "$qname" -v "$uri" -m everywhere -E \
 					-o printer-is-shared=false >/dev/null 2>&1; then
 					method="driverless"
 					model="everywhere"
 					why="IPP Everywhere 现场生成 PPD"
-				else
-					lpadmin -x "$qname" >/dev/null 2>&1
 				fi
 				;;
 			esac
@@ -1289,6 +1378,7 @@ run_once() {
 		if [ "$method" = "driverless" ] && [ "$DRY_RUN" != "1" ]; then
 			log "已建队列 $qname [$method] $model ← $uri（$why）"
 			record_state "$uri" "$method" "$qname"
+			mark_applied "$qname" "everywhere"
 			mark_seen
 			continue
 		fi
@@ -1299,6 +1389,7 @@ run_once() {
 		0)
 			log "已建队列 $qname [$method] $model ← $uri（$why）"
 			record_state "$uri" "$method" "$qname"
+			mark_applied "$qname" "$model"
 			mark_seen
 			;;
 		4)
@@ -1324,6 +1415,9 @@ usage() {
   --upgrade-ppd       检查已有队列能不能换成后来才装上的专用 PPD（默认只看）
     --apply           与 --upgrade-ppd 同用：真的换（旧 PPD 备份到 STATE_DIR/ppd-backup）
     --force           与 --upgrade-ppd 同用：连已用专用 PPD 的队列也比一遍（默认只升不降）
+  --pin 队列           冻结该队列：以后不再被自动换 PPD（手动改过的驱动不会再被覆盖）
+  --unpin 队列         解冻，并把该队列当前 PPD 接纳为新的基线
+  --pinned            列出已冻结的队列和脚本当前认可的 PPD 基线
   --check-shared URI  诊断某个设备 URI 会不会被当成"局域网 CUPS 分享出来的队列"
   --vendor-view       打印厂商 backend（cnijbe2 等）枚举出来的设备与型号
   --usb-id            打印每台 usb:// 设备的 1284 device ID 及其来源（lpinfo/sysfs/描述符）
@@ -1347,6 +1441,9 @@ for a in "$@"; do
 	--apply) APPLY=1 ;;
 	--force) FORCE=1 ;;
 	--check-shared) ACTION=chkshared ;;
+	--pin) ACTION=pin ;;
+	--unpin) ACTION=unpin ;;
+	--pinned) ACTION=pinned ;;
 	--vendor-view) ACTION=vendorview ;;
 	--usb-id) ACTION=usbid ;;
 	--event) ACTION=event ;;
@@ -1354,18 +1451,20 @@ for a in "$@"; do
 	-h | --help) usage; exit 0 ;;
 	all) : ;;
 	*)
-		if [ "$ACTION" = "chkshared" ]; then
-			CHKURI=$a
-		else
+		case "$ACTION" in
+		chkshared | pin | unpin) CHKURI=$a ;;
+		*)
 			log "未知参数: $a"
 			usage
 			exit 2
-		fi
+			;;
+		esac
 		;;
 	esac
 done
 
-mkdir -p "$STATE_DIR" 2>/dev/null
+mkdir -p "$STATE_DIR" 2>/dev/null || exit 1
+exec 9>"$STATE_DIR/.lock"
 
 case "$ACTION" in
 index)
@@ -1384,7 +1483,38 @@ status)
 	;;
 forget)
 	rm -f "$STATE"
-	log "已清空处理记录，队列保持不变"
+	log "已清空处理记录，队列保持不变（冻结清单不受影响，仍是 $PIN）"
+	;;
+pin)
+	[ -n "$CHKURI" ] || {
+		log "--pin 需要一个队列名"
+		exit 2
+	}
+	pin_queue "$CHKURI" "手动 pin"
+	log "已冻结 $CHKURI：以后不会再被自动换 PPD（清单 $PIN；要解冻用 --unpin $CHKURI）"
+	;;
+unpin)
+	[ -n "$CHKURI" ] || {
+		log "--unpin 需要一个队列名"
+		exit 2
+	}
+	unpin_queue "$CHKURI"
+	log "已解冻 $CHKURI：当前 PPD 已记为新的基线，之后脚本可以再次自动升级它"
+	;;
+pinned)
+	printf '%-34s %-19s %s\n' "已冻结队列" "时间" "原因"
+	if [ -s "$PIN" ]; then
+		awk -F'\t' '{ printf "%-34s %-19s %s\n", $1, $2, $3 }' "$PIN"
+	else
+		echo "（pinned.tsv 里没有记录）"
+	fi
+	[ -n "${PINNED_QUEUES:-}" ] && printf '\n配置文件里的 PINNED_QUEUES：%s\n' "$PINNED_QUEUES"
+	printf '\n脚本认可的 PPD 基线（%s）：\n' "$APPLIED"
+	if [ -s "$APPLIED" ]; then
+		awk -F'\t' '{ printf "  %-34s %s  %s\n", $1, substr($2, 1, 8), $3 }' "$APPLIED"
+	else
+		echo "  （还没有记录）"
+	fi
 	;;
 chkshared)
 	[ -n "$CHKURI" ] || {
@@ -1460,13 +1590,13 @@ usbid)
 	echo "  /sys/bus/usb/devices      $([ -d "${SYSFS_ROOT:-}/sys/bus/usb/devices" ] && echo 有 || echo 无)"
 	;;
 event)
-	if mkdir "$STATE_DIR/.lock.d" 2>/dev/null; then
-		trap 'rm -rf "$STATE_DIR/.lock.d"; exit 0' INT TERM
+	if flock -n 9; then
+		trap 'exit 0' INT TERM
 		log "事件模式启动：USB 拓扑一变立刻跑一轮（每 ${EVENT_INTERVAL}s 探测），网络设备每 ${WATCH_INTERVAL}s 兜底全扫"
 		last_fp=$(usb_fingerprint)
 		tick=$(date +%s)
 		while :; do
-			sleep "$EVENT_INTERVAL"
+			sleep "$EVENT_INTERVAL" 9>&-
 			cur_fp=$(usb_fingerprint)
 			now=$(date +%s)
 			if [ "$cur_fp" != "$last_fp" ]; then
@@ -1485,12 +1615,12 @@ event)
 	fi
 	;;
 watch)
-	if mkdir "$STATE_DIR/.lock.d" 2>/dev/null; then
-		trap 'rm -rf "$STATE_DIR/.lock.d"; exit 0' INT TERM
+	if flock -n 9; then
+		trap 'exit 0' INT TERM
 		log "开始监听，间隔 ${WATCH_INTERVAL}s（专用 PPD > 免驱 > 通用兜底）"
 		while :; do
 			run_once
-			sleep "$WATCH_INTERVAL"
+			sleep "$WATCH_INTERVAL" 9>&-
 		done
 	else
 		log "已有实例在运行，退出"

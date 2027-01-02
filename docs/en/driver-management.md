@@ -16,7 +16,8 @@ Open **Administration → Printer management** as an administrator. Upgrade Web 
 ### Replacing a USB hub
 
 1. Connect all devices, refresh status and check sockets and queue names under **USB topology**. A missing device could also be unplugged or powered off.
-2. Choose **Rebind port** for one queue or **Rebind queues** for several. Only matching original USB URIs qualify. Select physical sockets manually and skip uncertain entries. Occupied ports are unavailable.
+2. Choose **Rebind port** for one queue or **Rebind queues** for several. Only matching original USB URIs qualify. Select physical sockets manually and skip uncertain entries. Batch rebinding only allows free ports.
+   - To swap ports, both printers must be online with exclusive bindings. In **Manage queue → Rebind port**, choose **⇄ Swap with** the other queue. Review both ports and pending jobs, then select **Swap and pause both**. Both queues pause before their device addresses change. If a write fails, the server attempts to restore the original bindings. Check both ports before resuming manually.
 3. Review old and new ports and pending jobs. The server rescans for each change and updates DeviceURI in place, preserving queue names, drivers, sharing and client connections. Each change has its own result. A failure leaves earlier successful changes in place.
 4. Changed queues stay paused. Verify media and pending jobs before resuming and testing each printer. If an update fails after pausing, refresh and check whether the queue is still paused.
 
@@ -147,14 +148,14 @@ docker compose exec cups driver-install kyocera-m1025d
 docker compose exec cups lpinfo -m | grep -i kyocera   # confirm the PPD landed
 ```
 
-**This repository hosts no Kyocera binary.** Kyocera's driver packages are "All Rights Reserved" with no permission to copy, modify or redistribute, so shipping them in a release would be an infringing redistribution. The installer now downloads them from Kyocera's official channels at install time and verifies both layers (outer-container sha256 plus inner-file md5):
+The installer downloads and verifies the print and scan drivers from Kyocera.
 
 | Component | Official source | Verification |
 | --- | --- | --- |
 | Printing deb (filter + 11 PPDs) | Kyocera China "domestic Linux driver" page, Aliyun OSS direct link, 512 KB | sha256 `71b5b199…` |
 | Scanning driver | Kyocera Europe download centre `SANE_Driver_zip.download.zip`, 32 MB | ZIP sha256 `3076b7ae…` + inner deb md5 `6bf1b5f3…` |
 
-When Kyocera updates a package the check fails loudly and asks you to re-verify against the official page instead of silently installing an unknown binary. Installing implies accepting Kyocera's download terms (the download page carries a "Terms to accept before downloading"); the script only fetches and unpacks — it **never alters the contents of a vendor file**.
+Review Kyocera’s download terms before installing. The installer preserves vendor files and stops on a checksum mismatch.
 
 Why the vendor filter is mandatory: the M1025d belongs to the GDI family (FS-1020MFP / FS-1025MFP / FS-1040 / FS-1060DN / FS-1120MFP / FS-1125MFP / P1025 / P1025d / M1520h / M1025 / M1025d), which has neither PCL nor PostScript. `pxlmono`, `pcl6`, Gutenprint, foomatic, IPP Everywhere and AirPrint all produce nothing. Only Kyocera's `rastertokpsl` turns CUPS raster into the KPSL stream (output starts with the magic `LSPK`).
 
@@ -165,14 +166,15 @@ What gets installed:
 - **amd64 only**: the official `kyocera-sane_2.2.1511_amd64.deb`, installed **as shipped** with `dpkg -i`, providing SANE scanning.
 - **arm64 only**: `qemu-x86_64-static` plus a 34-file minimal amd64 sysroot into `/usr/lib/cups/kyocera-m1025d/`, with the filter becoming a thin `exec` wrapper.
 
-The vendor only ships x86-64 binaries. On arm64 the printing side runs under qemu-user emulation; verified on Ubuntu 20.04 aarch64 / CUPS 2.3.1 — the install self-test passes and a real raster input yields 3212 bytes starting with `LSPK`. The arm64 runtime is the only binary asset in the release, and it is **entirely free software** (qemu GPL-2.0, glibc et al. LGPL-2.1+, libcups Apache-2.0, a few MIT/BSD), shipped with full `LICENSES/` texts and a `SOURCES.txt` mapping every library to its source package and source-retrieval route, so redistributing it is compliant.
+The arm64 runtime is downloaded from the contributor’s GitHub release. Set `KYOCERA_RUNTIME_URL` to mirror the same archive. SHA-256 verification is mandatory.
 
 Scanning is amd64-only for architectural reasons, not permission ones: `libsane-kyocera.so.1.3.1` is an x86-64 shared object that the `libsane` process `dlopen`s. qemu-user can emulate a standalone executable but cannot inject a foreign-architecture `.so` into an aarch64 process. The script therefore skips the scanning components on arm64 and says so in its output.
 
 Three implementation details of the scanning path, all learned the hard way:
 
-- **The vendor backend is never patched**: the `libsane-kyocera.so.1.3.1` shipped in `kyocera-sane` (md5 `9e9517c0…`) makes `scanimage -L` segfault (rc=139) on some distributions (Debian 13 + sane-backends 1.2.1) once USB device `0482:06ce` is attached. The "fixed backend" floating around is, byte for byte, that same vendor binary with **2 bytes changed** (file offsets 133489/133490, identical build-id) — a modification that violates Kyocera's terms. This driver neither uses nor redistributes it. Whether scanning works depends on your distro and firmware; printing is unaffected.
-- **`/etc/sane.d/dll.conf` is backed up before install and restored on uninstall**: the vendor postinst edits it with `sed -i` / `echo >>`, but that file belongs to the image's own `libsane-common` package. Installing the official deb unmodified, then copying dll.conf to `/usr/lib/cups/kyocera-m1025d/dll.conf.bak` (inside the whitelist), lets `remove-kyocera-m1025d.sh` restore it — so a purge neither leaves stale backend lines behind nor lets the file-level snapshot delete the image's own content.
+- On some systems the official backend may crash `scanimage -L` (exit 139) when USB device `0482:06ce` is connected. This can affect discovery of other scanners.
+- Uninstall removes only the four Kyocera backend lines from `dll.conf`, retaining other scanner settings.
+- On Debian trixie a local metadata-only package, `cups-web-kyocera-libsane`, maps the legacy dependency to `libsane1`. Both packages are archived, restored and removed together.
 - **The original official deb must be handed to the package-level snapshot**: scanning artefacts (`/etc/sane.d`, `/usr/local/kyocera`, `/usr/lib/sane`) mostly fall outside the file-level whitelist, so only the `DRIVER_PKG_DIR` package archive restores them completely.
 
 Two implementation details worth remembering, both learned the hard way:

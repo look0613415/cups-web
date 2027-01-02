@@ -16,7 +16,8 @@ AIO 和分体部署均可通过管理员网页或 CUPS 容器命令管理驱动�
 ### 更换 USB Hub
 
 1. 将设备同时接好，点击「刷新状态」。在「USB 拓扑」按 Hub 路径核对插孔和队列名。旧插孔未检测到设备也可能是断电或拔线。
-2. 单台选择「换绑端口」，多台选择「批量换绑」。候选设备必须具有相同的原始 USB URI。手动指定新插孔，不确定的项保持原样。已占用的端口不可选。
+2. 单台选择「换绑端口」，多台选择「批量换绑」。候选设备必须具有相同的原始 USB URI。手动指定新插孔，不确定的项保持原样。批量换绑只能选择空闲端口。
+   - 如需互换，确保两台设备均在线且各自独占一个端口。在其中一个队列的「管理队列 → 换绑端口」中选择「⇄ 与另一队列互换」，核对两个队列的端口和任务，点击「确认互换并暂停」。系统先暂停两个队列，再交换设备地址。写入失败时会尝试恢复原绑定，请核对两个端口再手动恢复打印。
 3. 核对原端口、新端口和任务数量后确认。服务器逐项重新扫描并更新原队列的 DeviceURI，保留队列名、驱动、共享和客户端连接。批量操作逐项报告结果，失败不会撤销其他成功项。
 4. 换绑后保持暂停。核实纸张和积压任务，再恢复打印并逐台试打。如果暂停后设备更新失败，队列也可能保持暂停，请刷新后核对。
 
@@ -147,14 +148,14 @@ docker compose exec cups driver-install kyocera-m1025d
 docker compose exec cups lpinfo -m | grep -i kyocera   # 确认 PPD 已就位
 ```
 
-**本仓库不托管任何京瓷二进制。** 京瓷的驱动包受 "All Rights Reserved / 未经书面许可不得复制、修改、再分发" 约束，放进 release 属于违规再分发。安装时改为从京瓷官方渠道下载，并双向校验（外层容器 sha256 + 内层文件 md5）：
+安装脚本从京瓷官方渠道下载打印和扫描驱动，并校验文件。
 
 | 组件 | 官方来源 | 校验 |
 | --- | --- | --- |
 | 打印驱动 deb（filter + 11 份 PPD） | 京瓷中国站「国产系统打印驱动」阿里云 OSS 直链，512 KB | sha256 `71b5b199…` |
 | 扫描驱动 | 京瓷欧洲站下载中心 `SANE_Driver_zip.download.zip`，32 MB | ZIP sha256 `3076b7ae…` + 内层 deb md5 `6bf1b5f3…` |
 
-官方包一更新，校验立刻失败并提示去官网复核，不会静默装到陌生二进制。用户点安装即表示接受京瓷随包的许可条款（官方下载页有 "Terms to accept before downloading"）；脚本只做搬运与解包，**不修改任何厂商文件的内容**。
+请在安装前阅读京瓷的下载条款。安装保留厂商文件原样，校验不通过时停止。
 
 为什么必须用京瓷自家的 filter：M1025d 属于 GDI 家族（FS-1020MFP / FS-1025MFP / FS-1040 / FS-1060DN / FS-1120MFP / FS-1125MFP / P1025 / P1025d / M1520h / M1025 / M1025d），机器既没有 PCL 也没有 PostScript，`pxlmono` / `pcl6` / Gutenprint / foomatic / IPP Everywhere / AirPrint 全部不出图。只有京瓷的 `rastertokpsl` 能把 CUPS raster 转成 KPSL 数据流（输出以魔数 `LSPK` 开头）。
 
@@ -165,14 +166,15 @@ docker compose exec cups lpinfo -m | grep -i kyocera   # 确认 PPD 已就位
 - **仅 amd64**：官方 `kyocera-sane_2.2.1511_amd64.deb` **原样** `dpkg -i`，提供 SANE 扫描
 - **仅 arm64**：`qemu-x86_64-static` + 34 个文件的最小 amd64 sysroot → `/usr/lib/cups/kyocera-m1025d/`，filter 变成一层 `exec` wrapper
 
-厂商只发布 x86-64 二进制。arm64 靠 qemu-user 模拟执行打印侧，已实测（Ubuntu 20.04 aarch64 / CUPS 2.3.1）：安装自检通过，真实 rasters 输入输出 3212 字节、文件头 `LSPK`。arm64 运行时是 release 里唯一的二进制资产，**全部为自由软件**（qemu GPL-2.0、glibc 等 LGPL-2.1+、libcups Apache-2.0、若干 MIT/BSD），包内附 `LICENSES/` 全文与 `SOURCES.txt`（逐库来源包 + 源码获取途径），因此再分发合规。
+arm64 运行时从贡献者的 GitHub Release 下载。可用 `KYOCERA_RUNTIME_URL` 指向相同归档的镜像，始终校验 SHA-256。
 
 扫描侧必须在 amd64 上做，原因是架构而不是权限：`libsane-kyocera.so.1.3.1` 是 x86-64 共享库，SANE 后端由 `libsane` 进程 `dlopen` 进来，qemu-user 只能模拟**独立可执行文件**，无法把一个异架构 `.so` 装进 aarch64 进程。所以 arm64 上脚本跳过扫描组件，并在输出里说明。
 
 扫描部分的三处实现细节（都是踩过的坑）：
 
-- **厂商后端不做任何修补**：`kyocera-sane` 自带的 `libsane-kyocera.so.1.3.1`（md5 `9e9517c0…`）在部分发行版上（Debian 13 + sane-backends 1.2.1）接入 USB 设备 `0482:06ce` 时 `scanimage -L` 会段错误（rc=139）。网上流传的"修好的后端"经逐字节比对是**同一份厂商二进制改了 2 个字节**（文件偏移 133489/133490，build-id 仍相同），属篡改，违反京瓷条款，本驱动不采用、也不再分发。扫描是否可用取决于发行版与固件，打印不受影响。
-- **`/etc/sane.d/dll.conf` 装前留底、卸后还原**：厂商 postinst 会 `sed -i` / `echo >>` 这个文件，而它属于镜像自带的 `libsane-common`。原样安装厂商 deb（不改其内容）后，把 dll.conf 备份到 `/usr/lib/cups/kyocera-m1025d/dll.conf.bak`（白名单内），`remove-kyocera-m1025d.sh` 卸载时还原，避免 purge 后残留后端行或被文件级快照连带删除。
+- 部分系统连接 USB 设备 `0482:06ce` 后，官方扫描后端可能导致 `scanimage -L` 异常退出（139）。这可能影响其他扫描仪的发现。
+- 卸载时仅清理 `dll.conf` 中的四个京瓷后端条目，保留其他扫描仪设置。
+- Debian trixie 使用 `libsane1`。安装时生成仅声明依赖的过渡包 `cups-web-kyocera-libsane`，与原始扫描包一起归档、恢复和卸载。
 - **必须交官方原始 deb 给包级快照**：扫描产物（`/etc/sane.d`、`/usr/local/kyocera`、`/usr/lib/sane`）几乎全在文件级白名单外，只有 `DRIVER_PKG_DIR` 包级归档能把它们完整装回来。
 
 两处实现细节值得记一笔，都是踩过的坑：
