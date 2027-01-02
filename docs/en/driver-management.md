@@ -118,29 +118,30 @@ Scripts that fetch assets from GitHub (the driver install scripts `scripts/drive
 
 ## Kyocera ECOSYS M1025d: `kyocera-m1025d`
 
-`kyocera-m1025d` installs both printing and scanning for USB-attached Kyocera GDI multifunction devices (ECOSYS M1025d, FS-1025MFP GDI series, USB ID `0482:06ce`). amd64 only.
+`kyocera-m1025d` installs the printing driver for Kyocera GDI / host-based multifunction devices. Supported on **amd64 and arm64** (armhf is explicitly unsupported and the script exits 3).
 
 ```sh
 docker compose exec cups driver-install kyocera-m1025d
-docker compose exec cups lpinfo -m | grep -i kyocera   # printing PPD
-docker compose exec cups scanimage -L                  # scanner
+docker compose exec cups lpinfo -m | grep -i kyocera   # confirm the PPD landed
 ```
+
+Why the vendor filter is mandatory: the M1025d belongs to the GDI family (FS-1020MFP / FS-1025MFP / FS-1040 / FS-1060DN / FS-1120MFP / FS-1125MFP / P1025 / P1025d / M1520h / M1025 / M1025d), which has neither PCL nor PostScript. `pxlmono`, `pcl6`, Gutenprint, foomatic, IPP Everywhere and AirPrint all produce nothing. Only Kyocera's `rastertokpsl` turns CUPS raster into the KPSL stream (output starts with the magic `LSPK`).
 
 What gets installed:
 
-- Printing: `Kyocera_FS-1025MFPGDI.ppd` into `/usr/share/cups/model/Kyocera/` and the `rastertokpsl` filter into `/usr/lib/cups/filter/` (the PPD's `*cupsFilter` names that absolute path).
-- Scanning: the official Kyocera SANE package, which provides `kyocera.conf`, `libkm*`, the udev permission rule and the private libraries under `/usr/local/kyocera/scanner`.
+- `Kyocera_FS-1025MFPGDI.ppd` into `/usr/share/cups/model/Kyocera/` (shared by the whole family).
+- `rastertokpsl` into `/usr/lib/cups/filter/rastertokpsl` (the PPD's `*cupsFilter` hard-codes that absolute path).
+- **arm64 only**: `qemu-x86_64-static` plus a 32-library minimal amd64 sysroot into `/usr/lib/cups/kyocera-m1025d/`, with the filter becoming a thin `exec` wrapper.
 
-The script repacks the official deb before installing it, for two reasons:
+The vendor only ships x86-64 binaries. On arm64 the filter runs under qemu-user emulation; verified on Ubuntu 20.04 aarch64 / CUPS 2.3.1 — the install self-test passes and a CUPS job emits 3692 bytes starting with `LSPK`.
 
-- The `libsane-kyocera.so.1.3.1` shipped in the package segfaults (`scanimage -L`, rc=139) as soon as the device is attached; only a different build of the same version works. The script replaces the backend in both `/usr/lib/sane` and the multiarch directory.
-- The official postinst edits `/etc/sane.d/dll.conf` directly, but that file belongs to the image package `libsane-common`, so it never enters the driver snapshot and the scanner disappears after the container is recreated. The script ships `/etc/sane.d/dll.d/kyocera` inside the package instead and strips the `dll.conf` lines from the postinst.
+Two implementation details worth remembering, both learned the hard way:
 
-Known limitations, all inherited from the vendor artefacts:
+- **The runtime must live under `/usr/lib/cups/`**, not `/usr/local/lib`. `driver-install` collects file-level snapshot entries by path-prefix whitelist (`ALLOWED_PREFIXES`), which does not cover `/usr/local/lib`. Put it there and the 20 MB sysroot never enters the manifest, so after a container rebuild the filter becomes a broken wrapper that cannot find its dynamic linker.
+- **That directory must be `chmod a+rX`**. CUPS filters run as the `lp` user; without read access the filter dies with `status 1` and `error_log` only says `Unable to open raster stream - : Broken pipe`, which looks like a ghostscript problem but is really a permission problem.
 
-- `scanimage -A` crashes the backend, so cups-web cannot probe scan options.
-- The backend rejects `--source`; the source comes from its default (these models have a flatbed only).
-- Only 200/300/400/600 dpi are supported; 150 is rounded to 200.
-- `cupstestppd` reports 8 `*UIConstraints` that reference an `*InputSlot` option the PPD does not define. CUPS ignores invalid constraints at runtime and printing is unaffected; the MIT terms in the PPD header forbid altering its contents, so they are left as is.
+Since v1.0.0 this driver is **printing only**. Earlier versions also installed Kyocera's official SANE package for scanning, but that path depends on a special build of `libsane-kyocera.so.1.3.1` that is not in the official deb (the packaged build segfaults on `scanimage -L`, rc=139 as soon as the device is attached). That build has no stable public download channel and cannot be rebuilt from public sources alone, so scanning is no longer delivered here. The `remove-kyocera-m1025d.sh` hook still cleans up leftovers from older SANE installs.
 
-Persistence is hybrid: the SANE package uses package-level archiving (`/etc/sane.d` and `/usr/local/kyocera` are outside the file-level whitelist), while the PPD and filter use the file-level snapshot. The official postinst also writes a batch of libraries into the multiarch directory that dpkg does not own; the `remove-kyocera-m1025d.sh` hook cleans them up on removal.
+Known limitation: `cupstestppd` reports 8 `*UIConstraints` that reference an `*InputSlot` option the PPD does not define. CUPS ignores invalid constraints at runtime and printing is unaffected; the MIT terms in the PPD header forbid altering its contents, so they are left as is.
+
+Persistence: the PPD, the filter and the arm64 runtime all sit inside the file-level snapshot whitelist, so `restore-drivers` restores them from the manifest after a container rebuild.

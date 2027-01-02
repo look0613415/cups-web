@@ -158,8 +158,8 @@ var driversRegistry = []DriverMeta{
 	},
 	{
 		Name: "kyocera-m1025d", DisplayName: "Kyocera ECOSYS M1025d",
-		Description: "京瓷 ECOSYS M1025d / FS-1025MFP GDI 一体机（打印 PPD + rastertokpsl，扫描 SANE 后端）",
-		Arch:        []string{"amd64"}, NeedCompile: false,
+		Description: "京瓷 ECOSYS M1025d / FS-1025MFP GDI 一体机（打印 PPD + rastertokpsl，arm64 经 qemu-user 模拟执行）",
+		Arch:        []string{"amd64", "arm64"}, NeedCompile: false,
 		// 只匹配这台机型及其同系列 GDI 机型；京瓷其它机型（TaskAlfa / ECOSYS M2xxx）
 		// 走的是 IPP / 其它 PPD，不该被这条驱动“认领”。
 		MatchPatterns: []string{`Kyocera ECOSYS M1025d`, `Kyocera FS-1025MFP`},
