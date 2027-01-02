@@ -118,7 +118,7 @@ AIO 自带 CUPS Agent。分体 Compose 在两个服务中设置 `CUPS_AGENT=1`�
 
 ## 京瓷 ECOSYS M1025d：`kyocera-m1025d`
 
-`kyocera-m1025d` 给京瓷 GDI / host-based 一体机装打印驱动，支持 **amd64 与 arm64**（armhf 明确不支持，脚本 `exit 3`）。
+`kyocera-m1025d` 给京瓷 GDI / host-based 一体机装驱动：**amd64 装打印 + 扫描，arm64 只装打印**（armhf 等 32 位架构明确不支持，脚本 `exit 3`）。
 
 ```sh
 docker compose exec cups driver-install kyocera-m1025d
@@ -129,19 +129,26 @@ docker compose exec cups lpinfo -m | grep -i kyocera   # 确认 PPD 已就位
 
 安装内容：
 
-- `Kyocera_FS-1025MFPGDI.ppd` → `/usr/share/cups/model/Kyocera/`（同族机型共用这份 PPD）
+- `Kyocera_FS-1025MFPGDI.ppd` → `/usr/share/cups/model/Kyocera/`（同族机型共用这份 PPD，`*1284DeviceID` 为 `MDL:ECOSYS M1025d`）
 - `rastertokpsl` → `/usr/lib/cups/filter/rastertokpsl`（PPD 的 `*cupsFilter` 写死这个绝对路径）
-- **arm64 额外**：`qemu-x86_64-static` + 32 个库的最小 amd64 sysroot → `/usr/lib/cups/kyocera-m1025d/`，filter 变成一层 `exec` wrapper
+- **仅 amd64**：`kyocera-sane_2.2.1511_amd64.deb` 重打包后 `dpkg -i` 安装，提供 SANE 扫描（后端 `kyocera`，通过 `/etc/sane.d/dll.d/kyocera` 启用）
+- **仅 arm64**：`qemu-x86_64-static` + 32 个库的最小 amd64 sysroot → `/usr/lib/cups/kyocera-m1025d/`，filter 变成一层 `exec` wrapper
 
-厂商只发布 x86-64 二进制。arm64 靠 qemu-user 模拟执行，已实测（Ubuntu 20.04 aarch64 / CUPS 2.3.1）：安装自检通过，CUPS 作业输出 3692 字节、文件头 `LSPK`。
+厂商只发布 x86-64 二进制。arm64 靠 qemu-user 模拟执行打印侧，已实测（Ubuntu 20.04 aarch64 / CUPS 2.3.1）：安装自检通过，真实 rasters 输入输出 3212 字节、文件头 `LSPK`。
+
+扫描侧必须在 amd64 上做，原因是架构而不是权限：`libsane-kyocera.so.1.3.1` 是 x86-64 共享库，SANE 后端由 `libsane` 进程 `dlopen` 进来，qemu-user 只能模拟**独立可执行文件**，无法把一个异架构 `.so` 装进 aarch64 进程。所以 arm64 上脚本跳过扫描组件，并在输出里说明。
+
+扫描部分的三处实现细节（都是踩过的坑）：
+
+- **deb 自带的后端会段错误**：`kyocera-sane` 包内自带的 `libsane-kyocera.so.1.3.1`（md5 `9e9517c0…`）在 USB 设备 `0482:06ce` 接入时 `scanimage -L` 直接崩（rc=139）。脚本用 zip 里另带的那份（md5 `1b1a5017…`）替换**两处**后端（`/usr/lib/sane` 与 multiarch 目录，厂商包两份都放）。
+- **不改 `/etc/sane.d/dll.conf`**：官方 postinst 会 `sed -i` / `echo >>` 这个文件，而它属于镜像自带的 `libsane-common`。改镜像包的文件会让文件级快照在卸载时连原内容一起删掉。所以脚本删掉 postinst 里所有 `dll.conf` 行，改为包内自带 `/etc/sane.d/dll.d/kyocera` 片段（sane 的 dll 后端同样读 `dll.d/`），该文件归本 deb 所有，purge 天然干净。
+- **必须交重打包后的 deb 给包级快照**：扫描产物（`/etc/sane.d`、`/usr/local/kyocera`、`/usr/lib/sane`）几乎全在文件级白名单外，只有 `DRIVER_PKG_DIR` 包级归档能把它们完整装回来。交原始 deb 的话，容器重建会装回段错误的后端和改 `dll.conf` 的 postinst。
 
 两处实现细节值得记一笔，都是踩过的坑：
 
 - **runtime 必须放在 `/usr/lib/cups/` 下**（不是 `/usr/local/lib`）。`driver-install` 的文件级快照按路径前缀白名单（`ALLOWED_PREFIXES`）采集产物，`/usr/local/lib` 不在其中——放错位置则 20MB sysroot 不进 manifest，容器重建后 filter 变成找不到动态链接器的破 wrapper。
 - **该目录必须 `chmod a+rX`**。CUPS filter 以 `lp` 用户运行，权限不足时 filter 立刻 `status 1`，`error_log` 只报 `Unable to open raster stream - : Broken pipe`——看起来像 ghostscript 坏了，实际是权限。
 
-v1.0.0 起本驱动**只含打印**。旧版曾同时装京瓷官方 SANE 包做扫描，但那套依赖一份不在官方 deb 里的 `libsane-kyocera.so.1.3.1` 特殊构建（官方 deb 自带的那份在设备接入时 `scanimage -L` 直接段错误 rc=139），该构建没有稳定的公开下载渠道，无法在"只用公开来源"的前提下重建，因此不再随本驱动交付。`remove-kyocera-m1025d.sh` 仍保留旧版 SANE 遗留物的兜底清理。
+已知限制：`cupstestppd` 会报 8 条 `*UIConstraints` 引用了 PPD 里不存在的 `*InputSlot`。CUPS 运行时会忽略无效约束，不影响打印；PPD 文件头的 MIT 条款要求内容不得改动，所以不做修补。`scanimage -A`（参数探测）会让京瓷后端段错误，cups-web 的扫描参数自动探测对它不可用，需要手填分辨率/模式。
 
-已知限制：`cupstestppd` 会报 8 条 `*UIConstraints` 引用了 PPD 里不存在的 `*InputSlot`。CUPS 运行时会忽略无效约束，不影响打印；PPD 文件头的 MIT 条款要求内容不得改动，所以不做修补。
-
-持久化：PPD、filter 与 arm64 runtime 全部落在文件级快照白名单内，容器重建由 `restore-drivers` 按 manifest 恢复。
+持久化：PPD、filter 与 arm64 runtime 落在文件级快照白名单内；扫描部分靠包级归档（重打包后的 `kyocera-sane_*.deb`）。容器重建由 `restore-drivers` 按 manifest + packages 恢复。

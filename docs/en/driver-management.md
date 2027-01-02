@@ -118,7 +118,7 @@ Scripts that fetch assets from GitHub (the driver install scripts `scripts/drive
 
 ## Kyocera ECOSYS M1025d: `kyocera-m1025d`
 
-`kyocera-m1025d` installs the printing driver for Kyocera GDI / host-based multifunction devices. Supported on **amd64 and arm64** (armhf is explicitly unsupported and the script exits 3).
+`kyocera-m1025d` installs the driver for Kyocera GDI / host-based multifunction devices: **printing plus scanning on amd64, printing only on arm64** (armhf and other 32-bit architectures are unsupported and the script exits 3).
 
 ```sh
 docker compose exec cups driver-install kyocera-m1025d
@@ -129,19 +129,26 @@ Why the vendor filter is mandatory: the M1025d belongs to the GDI family (FS-102
 
 What gets installed:
 
-- `Kyocera_FS-1025MFPGDI.ppd` into `/usr/share/cups/model/Kyocera/` (shared by the whole family).
+- `Kyocera_FS-1025MFPGDI.ppd` into `/usr/share/cups/model/Kyocera/` (shared by the whole family; its `*1284DeviceID` is `MDL:ECOSYS M1025d`).
 - `rastertokpsl` into `/usr/lib/cups/filter/rastertokpsl` (the PPD's `*cupsFilter` hard-codes that absolute path).
+- **amd64 only**: `kyocera-sane_2.2.1511_amd64.deb`, repacked and installed with `dpkg -i`, providing SANE scanning (backend `kyocera`, enabled through `/etc/sane.d/dll.d/kyocera`).
 - **arm64 only**: `qemu-x86_64-static` plus a 32-library minimal amd64 sysroot into `/usr/lib/cups/kyocera-m1025d/`, with the filter becoming a thin `exec` wrapper.
 
-The vendor only ships x86-64 binaries. On arm64 the filter runs under qemu-user emulation; verified on Ubuntu 20.04 aarch64 / CUPS 2.3.1 — the install self-test passes and a CUPS job emits 3692 bytes starting with `LSPK`.
+The vendor only ships x86-64 binaries. On arm64 the printing side runs under qemu-user emulation; verified on Ubuntu 20.04 aarch64 / CUPS 2.3.1 — the install self-test passes and a real raster input yields 3212 bytes starting with `LSPK`.
+
+Scanning is amd64-only for architectural reasons, not permission ones: `libsane-kyocera.so.1.3.1` is an x86-64 shared object that the `libsane` process `dlopen`s. qemu-user can emulate a standalone executable but cannot inject a foreign-architecture `.so` into an aarch64 process. The script therefore skips the scanning components on arm64 and says so in its output.
+
+Three implementation details of the scanning path, all learned the hard way:
+
+- **The backend inside the deb segfaults**: the `libsane-kyocera.so.1.3.1` shipped in `kyocera-sane` (md5 `9e9517c0…`) crashes `scanimage -L` with rc=139 as soon as USB device `0482:06ce` is attached. The script replaces **both** copies (under `/usr/lib/sane` and the multiarch dir — the vendor ships the same file twice) with the working build from the zip (md5 `1b1a5017…`).
+- **`/etc/sane.d/dll.conf` is never touched**: the vendor postinst edits it with `sed -i` / `echo >>`, but that file belongs to the image's own `libsane-common` package; taking it over makes the file-level snapshot delete the image's content on uninstall. The script strips every `dll.conf` line from the postinst and ships an `/etc/sane.d/dll.d/kyocera` fragment instead (sane's dll backend reads `dll.d/` too), which belongs to this deb and therefore purges cleanly.
+- **The repacked deb must be handed to the package-level snapshot**: scanning artefacts (`/etc/sane.d`, `/usr/local/kyocera`, `/usr/lib/sane`) mostly fall outside the file-level whitelist, so only the `DRIVER_PKG_DIR` package archive restores them completely. Handing over the original deb would reinstall the segfaulting backend and the `dll.conf`-editing postinst after a container rebuild.
 
 Two implementation details worth remembering, both learned the hard way:
 
 - **The runtime must live under `/usr/lib/cups/`**, not `/usr/local/lib`. `driver-install` collects file-level snapshot entries by path-prefix whitelist (`ALLOWED_PREFIXES`), which does not cover `/usr/local/lib`. Put it there and the 20 MB sysroot never enters the manifest, so after a container rebuild the filter becomes a broken wrapper that cannot find its dynamic linker.
 - **That directory must be `chmod a+rX`**. CUPS filters run as the `lp` user; without read access the filter dies with `status 1` and `error_log` only says `Unable to open raster stream - : Broken pipe`, which looks like a ghostscript problem but is really a permission problem.
 
-Since v1.0.0 this driver is **printing only**. Earlier versions also installed Kyocera's official SANE package for scanning, but that path depends on a special build of `libsane-kyocera.so.1.3.1` that is not in the official deb (the packaged build segfaults on `scanimage -L`, rc=139 as soon as the device is attached). That build has no stable public download channel and cannot be rebuilt from public sources alone, so scanning is no longer delivered here. The `remove-kyocera-m1025d.sh` hook still cleans up leftovers from older SANE installs.
+Known limitation: `cupstestppd` reports 8 `*UIConstraints` that reference an `*InputSlot` option the PPD does not define. CUPS ignores invalid constraints at runtime and printing is unaffected; the MIT terms in the PPD header forbid altering its contents, so they are left as is. `scanimage -A` (option probing) makes the Kyocera backend segfault, so cups-web's automatic scan-option detection does not work with it — set resolution and mode by hand.
 
-Known limitation: `cupstestppd` reports 8 `*UIConstraints` that reference an `*InputSlot` option the PPD does not define. CUPS ignores invalid constraints at runtime and printing is unaffected; the MIT terms in the PPD header forbid altering its contents, so they are left as is.
-
-Persistence: the PPD, the filter and the arm64 runtime all sit inside the file-level snapshot whitelist, so `restore-drivers` restores them from the manifest after a container rebuild.
+Persistence: the PPD, the filter and the arm64 runtime sit inside the file-level snapshot whitelist; the scanning part relies on the package archive (the repacked `kyocera-sane_*.deb`). `restore-drivers` restores both from the manifest and the `packages/` directory after a container rebuild.

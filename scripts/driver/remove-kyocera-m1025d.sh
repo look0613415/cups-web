@@ -1,20 +1,22 @@
 #!/usr/bin/env bash
-# kyocera-m1025d 的卸载兜底钩子：driver-remove 在按 manifest 逐条 rm 之后调用
-# （见 driver-remove.sh 的钩子段落）。
+# kyocera-m1025d 的卸载兜底钩子：driver-remove 在按 manifest 逐条 rm、按
+# packages/ 逐包 dpkg -r 之后调用（见 driver-remove.sh 的钩子段落）。
 #
-# 本版（v1.0.0 起）驱动只含打印，产物全部落在 driver-install 的路径白名单内
-# （/usr/lib/cups、/usr/share/cups），理论上 manifest 已经把它们删干净，这里只
-# 做幂等兜底。
+# 驱动分两侧：
+#   · 打印（PPD + rastertokpsl，arm64 还有 qemu runtime）落在 driver-install 的
+#     路径白名单内，manifest 已经把文件删干净，这里只做幂等兜底。
+#   · 扫描（kyocera-sane deb）是包级归档，配置与私有库在白名单外，靠下面这段
+#     兜底 purge。
 #
 # ────────────────────────────────────────────────────────────────────
-# 为什么还保留 SANE 的清理逻辑
+# 为什么还要清 postinst 在 multiarch 目录写的那批库
 # ────────────────────────────────────────────────────────────────────
-# v1.0.0 之前的版本同时安装京瓷官方 SANE 包做扫描。那个包的 postinst 会往
-# multiarch 目录 ln/cp 一批库（libssl.so.1.1、libtiff.so.5、libkm*.so …），这些
-# 文件**不归 dpkg 管**（不在 dpkg -L 里），只靠当时的文件级快照捕获。老快照被
-# 手工改坏、跨镜像版本迁移、或存量快照漏了条目时，卸载后会在 multiarch 目录留下
-# 悬空符号链接（指向已被 purge 的 /usr/local/kyocera/scanner），干扰 ldconfig 与
-# 后续驱动安装。所以这段**保留**，作为历史版本的兜底。
+# 京瓷 deb 的 postinst 会往 multiarch 目录 ln/cp 一批库（libssl.so.1.1、
+# libtiff.so.5、libkm*.so …），这些文件**不归 dpkg 管**（不在 dpkg -L 里），
+# 只靠 driver-install 的文件级快照捕获。老快照被手工改坏、跨镜像版本迁移、
+# 或存量快照漏了条目时，卸载后会在 multiarch 目录留下悬空符号链接（指向已被
+# purge 的 /usr/local/kyocera/scanner），干扰 ldconfig 与后续驱动安装。所以这段
+# 保留，作为任何历史版本的兜底。
 #
 # 安全边界：只删"能确认是本驱动创建"的东西。名字清单与旧版
 # install-kyocera-m1025d.sh 的 _postinst_targets 一致（20 项），但**不无条件
@@ -109,6 +111,18 @@ rmdir "${PPD_INSTALL_DIR}" 2>/dev/null || true
 if [ -d "${RUNTIME_DIR}" ]; then
     if rm -rf "${RUNTIME_DIR}"; then
         removed=$((removed + 1))
+    fi
+fi
+
+# 扫描侧：kyocera-sane 是包级归档的（driver-remove 会按 packages/ 里的记录
+# 先 dpkg -r，这里兜底 purge 掉配置与私有库，保证 /usr/local/kyocera/scanner
+# 与 /etc/sane.d/dll.d/kyocera 不会残留）。查不到这个包说明本来就只装了打印，
+# 静默跳过。
+if dpkg-query -W -f '${Status}' kyocera-sane 2>/dev/null | grep -qE 'installed|config-files'; then
+    if DEBIAN_FRONTEND=noninteractive dpkg --purge --force-depends kyocera-sane >/dev/null 2>&1; then
+        removed=$((removed + 1))
+    else
+        skipped=$((skipped + 1))
     fi
 fi
 
