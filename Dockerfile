@@ -428,6 +428,16 @@ RUN chmod +x /usr/local/bin/driver-* /usr/local/bin/restore-drivers /usr/local/b
 
 RUN test -x /usr/lib/cups/backend/smb && command -v smbclient && command -v smbspool
 
+# ────────────────────────────────────────────────────────────────
+# cups-autosetup（可选，默认不运行）：打印机自动发现 + 驱动分级匹配
+# ────────────────────────────────────────────────────────────────
+# 只把文件放进镜像 /opt/cups-autosetup，**不**装进 /usr/local/sbin、**不**注册服务。
+# 容器启动时由 entrypoint.sh 在 CUPS_AUTOSETUP=1 的情况下才拉起（默认关闭）。
+# 真机/容器里想手工装，进 /opt/cups-autosetup 跑 sh install.sh。
+COPY integrations/cups-autosetup/ /opt/cups-autosetup/
+RUN chmod +x /opt/cups-autosetup/cups-autosetup.sh /opt/cups-autosetup/install.sh \
+             /opt/cups-autosetup/usb-id-selftest.sh
+
 # ── baseline 包名快照（驱动管理的第二道安全网）──────────────────────────
 # driver-install/remove/restore 的路径白名单按**路径前缀**判断，有个结构性盲区：
 # multiarch 目录（/usr/lib/<triplet>）既是驱动共享库的家、也是系统库的家。厂商
